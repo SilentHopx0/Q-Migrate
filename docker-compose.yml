@@ -1,0 +1,50 @@
+# ==============================================================================
+# Q-Migrate Optional Local Packaging (Planned Blueprint)
+# ==============================================================================
+# Status: Structural blueprint created in Task 01.
+# Service Dockerfiles (`backend/Dockerfile`, `frontend/Dockerfile`) will be
+# added after backend (Task 02) and frontend (Task 03) are implemented.
+#
+# Privacy Principle:
+# Ports bind exclusively to 127.0.0.1 so discovered cryptographic metadata and
+# local SQLite records remain private on the host workstation.
+# ==============================================================================
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: qmigrate-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      QMIGRATE_ENV: ${QMIGRATE_ENV:-development}
+      QMIGRATE_BIND_HOST: 0.0.0.0
+      QMIGRATE_PORT: 8080
+      QMIGRATE_DB_PATH: /app/data/qmigrate.db
+      QMIGRATE_CORS_ALLOWED_ORIGIN: ${QMIGRATE_CORS_ALLOWED_ORIGIN:-http://127.0.0.1:5173}
+      QMIGRATE_TLS_PROBE_TIMEOUT_SECONDS: ${QMIGRATE_TLS_PROBE_TIMEOUT_SECONDS:-8}
+      QMIGRATE_ALLOW_LOCALHOST_LAB_PROBES: ${QMIGRATE_ALLOW_LOCALHOST_LAB_PROBES:-true}
+      QMIGRATE_ALLOW_PRIVATE_NETWORK_PROBES: ${QMIGRATE_ALLOW_PRIVATE_NETWORK_PROBES:-false}
+    volumes:
+      - qmigrate-data:/app/data
+    read_only: false
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: qmigrate-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:5173"
+    environment:
+      VITE_API_BASE_URL: http://127.0.0.1:8080/api/v1
+    depends_on:
+      - backend
+
+volumes:
+  qmigrate-data:
+    driver: local

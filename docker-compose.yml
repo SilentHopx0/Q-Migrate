@@ -1,10 +1,6 @@
 # ==============================================================================
-# Q-Migrate Optional Local Packaging (Planned Blueprint)
+# Q-Migrate Local Container Packaging
 # ==============================================================================
-# Status: Structural blueprint created in Task 01.
-# Service Dockerfiles (`backend/Dockerfile`, `frontend/Dockerfile`) will be
-# added after backend (Task 02) and frontend (Task 03) are implemented.
-#
 # Privacy Principle:
 # Ports bind exclusively to 127.0.0.1 so discovered cryptographic metadata and
 # local SQLite records remain private on the host workstation.

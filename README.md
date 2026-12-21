@@ -147,10 +147,24 @@ q-migrate/
 ## Installation and Development Prerequisites
 
 - **Operating System:** Parrot Security OS (Debian-based Linux) or compatible Linux workstation
-- **Go:** Go 1.24+ (or Go 1.22+ minimum; Go 1.24+ is recommended for modern stdlib `crypto/tls` hybrid `X25519MLKEM768` visibility alongside Cloudflare CIRCL)
+- **Go:** Go `1.27.5+` (pure-Go SQLite via `modernc.org/sqlite`, no CGO required; Go 1.24+ originally introduced stdlib `X25519MLKEM768` support, and `1.27.5` includes the latest stdlib security fixes)
 - **Node.js & npm:** Node.js 20 LTS or newer for React + TypeScript + Vite + Tailwind CSS
-- **SQLite:** SQLite 3
+- **SQLite:** Embedded automatically via `modernc.org/sqlite` (SQLite 3 compatible)
 - **Optional:** Docker & Docker Compose v2 for isolated local container packaging
+
+### Key Dependencies and Libraries
+
+| Layer | Library / Package | Version | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Backend** | `github.com/cloudflare/circl` | `v1.6.5` | Post-quantum `ML-KEM`, `ML-DSA`, and hybrid `X25519MLKEM768` |
+| **Backend** | `modernc.org/sqlite` | `v1.63.0` | Pure-Go embedded SQLite persistence (WAL mode) |
+| **Backend** | `github.com/google/uuid` | `v1.6.0` | Asset, finding, assessment, simulation, and report IDs |
+| **Backend** | Go Standard Library | `go1.27.5` | `crypto/tls`, `crypto/x509`, `crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `net/http` |
+| **Frontend** | `react` / `react-dom` | `^18.3.1` | Single-page web interface |
+| **Frontend** | `recharts` | `^2.15.1` | Risk distribution and benchmark comparison charts |
+| **Frontend** | `lucide-react` | `^0.475.0` | UI iconography |
+| **Frontend** | `tailwindcss` / `clsx` / `tailwind-merge` | `^3.4.17` / `^2.1.1` / `^2.6.0` | Utility-first styling |
+| **Frontend** | `typescript` / `vite` | `^5.7.2` / `^6.0.7` | Type checking and build tooling |
 
 ---
 
@@ -173,10 +187,104 @@ q-migrate/
    npm run dev
    ```
    The web interface runs on `http://127.0.0.1:5173`.
-4. **Optional Docker Compose launch:**
+4. **Optional isolated local TLS lab server:**
+   ```bash
+   go run ./scripts/local_lab_server.go
+   ```
+   Starts an ephemeral RSA-2048/SHA-256 test endpoint on `https://127.0.0.1:8443`.
+5. **Optional Docker Compose launch:**
    ```bash
    docker compose up --build
    ```
+
+---
+
+## Usage Examples
+
+### 1. Web UI Workflow
+
+1. Open `http://127.0.0.1:5173`.
+2. Go to **Scan & Import** → **Live TLS Endpoint**, enter a hostname (e.g., `127.0.0.1` port `8443` for the local lab server, or a public domain / pasted `https://` URL on port `443`; leave SNI blank to auto-match the hostname).
+3. Click **Analyze Endpoint**, review the **Use at Your Own Risk** confirmation modal (target `host:port` and SNI), check the acknowledgment box, and click **I Understand — Start Scan**.
+4. Review findings in **Cryptographic Inventory**, score them in **Quantum Readiness**, test algorithms in **Migration Simulator** and **Performance Benchmarks**, and export redacted Markdown/JSON reports in **Reports & Export**.
+
+> **CDN/WAF note:** Q-Migrate inspects sites behind Cloudflare or other CDNs/WAFs using a single standard TLS handshake at the public edge. It does **not** send HTTP fuzzing traffic or bypass WAF rules, bot challenges, or CAPTCHAs.
+
+### 2. REST API Examples (`curl`)
+
+**Inspect an authorized TLS endpoint:**
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/discovery/tls \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "songketbot.vercel.app:443",
+    "host": "songketbot.vercel.app",
+    "port": 443,
+    "verify_tls_chain": true,
+    "authorized_confirmed": true
+  }' | jq '.data.tls_observation | {tls_version, cipher_suite, key_exchange_algorithm, key_exchange_group, alpn_protocol, chain_verified}'
+```
+Example output:
+```json
+{
+  "tls_version": "TLS 1.3",
+  "cipher_suite": "TLS_AES_128_GCM_SHA256",
+  "key_exchange_algorithm": "Hybrid KEM",
+  "key_exchange_group": "X25519MLKEM768",
+  "alpn_protocol": "h2",
+  "chain_verified": true
+}
+```
+
+**Run readiness assessment across cataloged assets:**
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/assessments/run \
+  -H "Content-Type: application/json" -d '{}' | jq '.data | {global_readiness_score, transitional_assets, results: [.results[] | {target, readiness_tier, readiness_score}]}'
+```
+
+**Simulate hybrid `X25519MLKEM768` + `AES-256-GCM` payload encryption (ephemeral in-memory keys):**
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/simulations/kem \
+  -H "Content-Type: application/json" \
+  -d '{
+    "scheme": "X25519MLKEM768",
+    "payload_text": "hello post-quantum",
+    "encrypt_payload_aes256_gcm": true
+  }' | jq '.data'
+```
+
+**Run a KEM benchmark suite:**
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/benchmarks/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Local KEM Comparison",
+    "category": "kem",
+    "iterations": 50
+  }' | jq '.data.results[] | {algorithm_name, keygen_avg_us, op1_avg_us, op2_avg_us, ciphertext_bytes}'
+```
+
+### 3. Tests and Security Checks
+
+```bash
+# Backend unit, API, crypto, and end-to-end tests
+cd backend && go vet ./... && go test -v -count=1 ./...
+
+# Vulnerability scan on compiled Go binary
+go build -o bin/server ./cmd/server && govulncheck -mode binary bin/server
+
+# Frontend type check, production build, and npm audit
+cd ../frontend && npm run build && npm audit
+```
+
+---
+
+## Security Controls
+
+- **Authorization & Risk Confirmation:** Live TLS probing requires `authorized_confirmed: true` server-side and displays an explicit *Use at Your Own Risk* modal in the UI.
+- **SSRF & DNS Rebinding Guardrails:** Validates bare hostnames/IPs, resolves DNS once with context timeout, unmaps IPv4-mapped IPv6 addresses, unconditionally blocks unspecified/link-local/metadata (`169.254.0.0/16`, `fe80::/10`)/multicast ranges, gates loopback/private/CGNAT ranges by env flag, and dials the validated IP literal directly.
+- **Input Limits, Rate Limiting & Headers:** Enforces `http.MaxBytesReader` on all POST endpoints, caps benchmark suites at `16` algorithms, applies bounded per-IP rate limiting (`429 RATE_LIMITED`) on `/discovery/tls` and `/benchmarks/run`, and sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Cache-Control: no-store`.
+- **Private-Key Rejection & Safe Output:** Rejects PEM private-key blocks on certificate and SSH uploads (`400 PRIVATE_KEY_REJECTED`), uses parameterized SQLite queries, escapes HTML/Markdown characters in generated Markdown reports, and logs internal DB errors server-side instead of exposing them to clients.
 
 ---
 

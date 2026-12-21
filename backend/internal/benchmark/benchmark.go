@@ -64,6 +64,9 @@ type Suite struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+// DefaultMaxAlgorithms bounds how many algorithms may run inside a single benchmark suite.
+const DefaultMaxAlgorithms = 16
+
 var defaultKEMAlgorithms = []string{"ECDH-X25519", "ECDH-P256", "ML-KEM-512", "ML-KEM-768", "ML-KEM-1024", "X25519MLKEM768"}
 var defaultSigAlgorithms = []string{"RSA-2048-PSS", "ECDSA-P256", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "Ed25519+ML-DSA-65"}
 
@@ -110,6 +113,10 @@ func RunSuite(ctx context.Context, db *database.DB, req RunRequest, maxIteration
 		case "mixed":
 			algos = append(append([]string{}, defaultKEMAlgorithms...), defaultSigAlgorithms...)
 		}
+	}
+
+	if len(algos) > DefaultMaxAlgorithms {
+		return nil, fmt.Errorf("too many algorithms (%d): maximum is %d per suite", len(algos), DefaultMaxAlgorithms)
 	}
 
 	suiteID := uuid.New().String()

@@ -34,7 +34,7 @@ func HandleFindings(db *database.DB) http.HandlerFunc {
 
 		findings, err := analysis.ListFindings(r.Context(), db, filter)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to load findings", err)
 			return
 		}
 
@@ -52,7 +52,7 @@ func HandleInventorySummary(db *database.DB) http.HandlerFunc {
 
 		summary, err := analysis.SummarizeInventory(r.Context(), db)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to summarize inventory", err)
 			return
 		}
 
@@ -79,7 +79,7 @@ func HandleAssetAnalyze(db *database.DB, auditLogger *audit.Logger) http.Handler
 			RespondError(w, http.StatusNotFound, "NOT_FOUND", "Asset not found", map[string]string{"id": id})
 			return
 		} else if err != nil {
-			RespondError(w, http.StatusInternalServerError, "ANALYSIS_ERROR", err.Error(), nil)
+			RespondInternalError(w, "ANALYSIS_ERROR", "Failed to reanalyze asset", err)
 			return
 		}
 

@@ -320,10 +320,22 @@ func loadBenchmarkSuites(ctx context.Context, db *database.DB, suiteIDs []string
 	return result, nil
 }
 
+func sanitizeMarkdownInline(s string) string {
+	r := strings.NewReplacer(
+		"\r", " ",
+		"\n", " ",
+		"<", "&lt;",
+		">", "&gt;",
+		"|", "\\|",
+		"`", "'",
+	)
+	return r.Replace(strings.TrimSpace(s))
+}
+
 func renderMarkdown(p jsonReportPayload) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "# %s\n\n", p.Title)
+	fmt.Fprintf(&b, "# %s\n\n", sanitizeMarkdownInline(p.Title))
 	fmt.Fprintf(&b, "- **Generated At (UTC):** `%s`\n", p.GeneratedAt)
 	fmt.Fprintf(&b, "- **Hostnames Redacted:** `%v`\n", p.HostnamesRedacted)
 	fmt.Fprintf(&b, "- **Privacy Guarantee:** Zero private keys persisted or exported\n\n")
@@ -346,7 +358,7 @@ func renderMarkdown(p jsonReportPayload) string {
 		b.WriteString("_No cataloged assets were selected for this report._\n\n")
 	} else {
 		for _, a := range p.Assets {
-			fmt.Fprintf(&b, "### %s (`%s` — `%s`)\n\n", a.Name, a.AssetType, a.Target)
+			fmt.Fprintf(&b, "### %s (`%s` — `%s`)\n\n", sanitizeMarkdownInline(a.Name), sanitizeMarkdownInline(a.AssetType), sanitizeMarkdownInline(a.Target))
 			if a.Assessment != nil {
 				fmt.Fprintf(&b, "**Readiness Tier:** `%s` | **Readiness Score:** **%d%%** | **Rule Catalog:** `%s`\n\n",
 					a.Assessment.ReadinessTier, a.Assessment.ReadinessScore, a.Assessment.RuleCatalogVersion)
@@ -361,8 +373,8 @@ func renderMarkdown(p jsonReportPayload) string {
 						hndl = "**YES**"
 					}
 					fmt.Fprintf(&b, "| `%s` | `%s` | %s | %d | %s | `%s` | %s |\n",
-						f.ComponentRole, f.AlgorithmName, f.AlgorithmFamily, f.KeySizeBits,
-						f.Classification, f.QuantumVulnerability, hndl)
+						sanitizeMarkdownInline(f.ComponentRole), sanitizeMarkdownInline(f.AlgorithmName), sanitizeMarkdownInline(f.AlgorithmFamily), f.KeySizeBits,
+						sanitizeMarkdownInline(f.Classification), sanitizeMarkdownInline(f.QuantumVulnerability), hndl)
 				}
 				b.WriteString("\n")
 			}
@@ -371,7 +383,7 @@ func renderMarkdown(p jsonReportPayload) string {
 				b.WriteString("#### Explainable Assessment Rule Hits\n\n")
 				for _, hit := range a.Assessment.RuleHits {
 					fmt.Fprintf(&b, "- **[%s] %s** (`%s` — `%s`)\n  - *Rationale:* %s\n  - *Recommendation:* %s\n",
-						strings.ToUpper(hit.Status), hit.RuleName, hit.RuleID, hit.Severity, hit.Rationale, hit.Recommendation)
+						strings.ToUpper(hit.Status), sanitizeMarkdownInline(hit.RuleName), sanitizeMarkdownInline(hit.RuleID), sanitizeMarkdownInline(hit.Severity), sanitizeMarkdownInline(hit.Rationale), sanitizeMarkdownInline(hit.Recommendation))
 				}
 				b.WriteString("\n")
 			}
@@ -383,9 +395,9 @@ func renderMarkdown(p jsonReportPayload) string {
 		b.WriteString("_No benchmark suites recorded yet._\n\n")
 	} else {
 		for _, s := range p.BenchmarkSuites {
-			fmt.Fprintf(&b, "### %s (`%s`, %d iterations)\n", s.Name, s.Category, s.Iterations)
+			fmt.Fprintf(&b, "### %s (`%s`, %d iterations)\n", sanitizeMarkdownInline(s.Name), sanitizeMarkdownInline(s.Category), s.Iterations)
 			if s.HostInfo != "" {
-				fmt.Fprintf(&b, "- *Host Environment:* `%s`\n\n", s.HostInfo)
+				fmt.Fprintf(&b, "- *Host Environment:* `%s`\n\n", sanitizeMarkdownInline(s.HostInfo))
 			}
 			b.WriteString("| Algorithm | Class | KeyGen Avg (µs) | Op1 Avg (µs) | Op2 Avg (µs) | Public Key (B) | Ciphertext/Sig (B) |\n")
 			b.WriteString("| :--- | :--- | ---: | ---: | ---: | ---: | ---: |\n")
@@ -395,8 +407,8 @@ func renderMarkdown(p jsonReportPayload) string {
 					wireSize = r.SignatureBytes
 				}
 				fmt.Fprintf(&b, "| `%s` | %s | %.2f | %.2f (%s) | %.2f (%s) | %d | %d |\n",
-					r.AlgorithmName, r.Classification, r.KeygenAvgUs,
-					r.Op1AvgUs, r.Op1Name, r.Op2AvgUs, r.Op2Name,
+					sanitizeMarkdownInline(r.AlgorithmName), sanitizeMarkdownInline(r.Classification), r.KeygenAvgUs,
+					r.Op1AvgUs, sanitizeMarkdownInline(r.Op1Name), r.Op2AvgUs, sanitizeMarkdownInline(r.Op2Name),
 					r.PublicKeyBytes, wireSize)
 			}
 			b.WriteString("\n")

@@ -43,7 +43,11 @@ func (l *Logger) Log(ctx context.Context, eventType, targetResource, action, out
 		if err == nil {
 			detailsJSON = string(b)
 		} else {
-			detailsJSON = fmt.Sprintf(`{"error":"failed to serialize details: %s"}`, err.Error())
+			fallback, _ := json.Marshal(map[string]string{
+				"error":  "failed to serialize details",
+				"detail": err.Error(),
+			})
+			detailsJSON = string(fallback)
 		}
 	} else {
 		detailsJSON = "{}"

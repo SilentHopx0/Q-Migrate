@@ -57,6 +57,7 @@ func HandleAssessmentRun(db *database.DB, auditLogger *audit.Logger) http.Handle
 
 		var req AssessmentRunRequest
 		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 			_ = json.NewDecoder(r.Body).Decode(&req)
 		}
 
@@ -67,7 +68,7 @@ func HandleAssessmentRun(db *database.DB, auditLogger *audit.Logger) http.Handle
 		} else {
 			rows, err := db.SQL.QueryContext(r.Context(), "SELECT id FROM assets ORDER BY created_at DESC")
 			if err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to load assets for assessment", err)
 				return
 			}
 			defer rows.Close()
@@ -221,7 +222,7 @@ func HandleAssessmentRun(db *database.DB, auditLogger *audit.Logger) http.Handle
 			})
 
 			if err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to save readiness assessment", err)
 				return
 			}
 
@@ -280,7 +281,7 @@ func HandleAssessmentsList(db *database.DB) http.HandlerFunc {
 
 		rows, err := db.SQL.QueryContext(r.Context(), query)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to list readiness assessments", err)
 			return
 		}
 		defer rows.Close()
@@ -348,7 +349,7 @@ func HandleAssessmentByID(db *database.DB) http.HandlerFunc {
 			RespondError(w, http.StatusNotFound, "NOT_FOUND", "Assessment not found", map[string]string{"id": id})
 			return
 		} else if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to load readiness assessment", err)
 			return
 		}
 

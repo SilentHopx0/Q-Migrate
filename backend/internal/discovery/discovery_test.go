@@ -2,6 +2,7 @@ package discovery_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -122,6 +123,58 @@ func TestCipherClassification(t *testing.T) {
 	for _, f := range certFindings {
 		if f.QuantumVulnerability != "broken_by_shor" {
 			t.Errorf("expected ECDSA 256 to be broken_by_shor, got %s for %s", f.QuantumVulnerability, f.AlgorithmName)
+		}
+	}
+}
+
+func TestTLSInspectorSSRFAndValidation(t *testing.T) {
+	publicCfg := &config.Config{
+		TLSProbeTimeoutSeconds:    3,
+		AllowLocalhostLabProbes:   false,
+		AllowPrivateNetworkProbes: false,
+	}
+	inspector := discovery.NewTLSInspector(publicCfg)
+	ctx := context.Background()
+
+	blockedTargets := []string{
+		"127.0.0.1",
+		"::1",
+		"::ffff:127.0.0.1",
+		"169.254.169.254",
+		"::ffff:169.254.169.254",
+		"10.0.0.1",
+		"192.168.1.1",
+		"172.16.0.1",
+		"100.64.0.1",
+		"0.0.0.0",
+		"fe80::1",
+	}
+	for _, target := range blockedTargets {
+		_, err := inspector.InspectEndpoint(ctx, target, 443, "", false)
+		var blockedErr *discovery.TargetBlockedError
+		if !errors.As(err, &blockedErr) {
+			t.Errorf("expected TargetBlockedError for %s, got %v", target, err)
+		}
+	}
+
+	invalidTargets := []struct {
+		host string
+		port int
+	}{
+		{"", 443},
+		{"https://example.com", 443},
+		{"example.com/path", 443},
+		{"*.example.com", 443},
+		{"10.0.0.0/24", 443},
+		{"example.com:443", 443},
+		{"example.com", -1},
+		{"example.com", 70000},
+	}
+	for _, tc := range invalidTargets {
+		_, err := inspector.InspectEndpoint(ctx, tc.host, tc.port, "", false)
+		var valErr *discovery.ValidationError
+		if !errors.As(err, &valErr) {
+			t.Errorf("expected ValidationError for %q:%d, got %v", tc.host, tc.port, err)
 		}
 	}
 }

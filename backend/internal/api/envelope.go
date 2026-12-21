@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 )
@@ -58,4 +59,12 @@ func RespondError(w http.ResponseWriter, statusCode int, code, message string, d
 	}
 
 	_ = json.NewEncoder(w).Encode(env)
+}
+
+// RespondInternalError logs the detailed internal error server-side and returns a generic error message to the client.
+func RespondInternalError(w http.ResponseWriter, code, publicMessage string, err error) {
+	if err != nil {
+		log.Printf("[ERROR] %s: %v", code, err)
+	}
+	RespondError(w, http.StatusInternalServerError, code, publicMessage, nil)
 }

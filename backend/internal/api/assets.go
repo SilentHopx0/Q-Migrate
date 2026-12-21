@@ -44,7 +44,7 @@ func HandleAssets(db *database.DB) http.HandlerFunc {
 
 		rows, err := db.SQL.QueryContext(r.Context(), query)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to list assets", err)
 			return
 		}
 		defer rows.Close()
@@ -57,7 +57,7 @@ func HandleAssets(db *database.DB) http.HandlerFunc {
 				&a.ID, &a.Name, &a.AssetType, &a.Target, &authInt, &a.AuthorizationNote,
 				&a.CreatedAt, &a.UpdatedAt, &a.CertificatesCount, &a.FindingsCount,
 			); err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to scan asset record", err)
 				return
 			}
 			a.AuthorizedConfirmed = (authInt == 1)
@@ -96,7 +96,7 @@ func HandleAssetByID(db *database.DB, auditLogger *audit.Logger) http.HandlerFun
 				RespondError(w, http.StatusNotFound, "NOT_FOUND", "Asset not found", map[string]string{"id": id})
 				return
 			} else if err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to load asset", err)
 				return
 			}
 			a.AuthorizedConfirmed = (authInt == 1)
@@ -250,7 +250,7 @@ func HandleAssetByID(db *database.DB, auditLogger *audit.Logger) http.HandlerFun
 			// SQLite foreign keys are ON and CASCADE deletes observations, certs, findings
 			res, err := db.SQL.ExecContext(r.Context(), "DELETE FROM assets WHERE id = ?", id)
 			if err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to delete asset", err)
 				return
 			}
 			rowsAffected, _ := res.RowsAffected()

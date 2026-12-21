@@ -19,9 +19,15 @@ func HandleSimulationKEM(cfg *config.Config, db *database.DB, auditLogger *audit
 			return
 		}
 
+		maxPayload := int64(1048576)
+		if cfg != nil && cfg.SimulationMaxPayloadBytes > 0 {
+			maxPayload = cfg.SimulationMaxPayloadBytes
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxPayload+64*1024)
+
 		var req simulation.KEMRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed request payload", nil)
+			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload", nil)
 			return
 		}
 
@@ -30,11 +36,6 @@ func HandleSimulationKEM(cfg *config.Config, db *database.DB, auditLogger *audit
 				"field": "scheme",
 			})
 			return
-		}
-
-		maxPayload := int64(1048576)
-		if cfg != nil && cfg.SimulationMaxPayloadBytes > 0 {
-			maxPayload = cfg.SimulationMaxPayloadBytes
 		}
 
 		res, err := simulation.RunKEM(r.Context(), db, req, maxPayload)
@@ -63,9 +64,15 @@ func HandleSimulationSignature(cfg *config.Config, db *database.DB, auditLogger 
 			return
 		}
 
+		maxPayload := int64(1048576)
+		if cfg != nil && cfg.SimulationMaxPayloadBytes > 0 {
+			maxPayload = cfg.SimulationMaxPayloadBytes
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxPayload+64*1024)
+
 		var req simulation.SignatureRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed request payload", nil)
+			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload", nil)
 			return
 		}
 
@@ -74,11 +81,6 @@ func HandleSimulationSignature(cfg *config.Config, db *database.DB, auditLogger 
 				"field": "scheme",
 			})
 			return
-		}
-
-		maxPayload := int64(1048576)
-		if cfg != nil && cfg.SimulationMaxPayloadBytes > 0 {
-			maxPayload = cfg.SimulationMaxPayloadBytes
 		}
 
 		res, err := simulation.RunSignature(r.Context(), db, req, maxPayload)
@@ -116,7 +118,7 @@ func HandleSimulationsList(db *database.DB) http.HandlerFunc {
 
 		runs, err := simulation.ListSimulations(r.Context(), db, limit)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to load simulation history", err)
 			return
 		}
 

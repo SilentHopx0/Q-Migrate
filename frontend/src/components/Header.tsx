@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield, RefreshCw, Lock, Radio } from 'lucide-react';
+import { Shield, RefreshCw, Lock, Radio, Globe } from 'lucide-react';
 import { HealthData } from '../types';
 
 interface HeaderProps {
@@ -8,6 +8,12 @@ interface HeaderProps {
   onRefresh: () => void;
   error?: string | null;
 }
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+const IS_LOCAL_API =
+  API_BASE.startsWith('/') ||
+  API_BASE.includes('127.0.0.1') ||
+  API_BASE.includes('localhost');
 
 export const Header: React.FC<HeaderProps> = ({ health, loading, onRefresh, error }) => {
   const isConnected = health?.status === 'ok';
@@ -24,8 +30,12 @@ export const Header: React.FC<HeaderProps> = ({ health, loading, onRefresh, erro
             <div className="flex items-center gap-2.5">
               <span className="text-lg font-bold tracking-tight text-white">Q-Migrate</span>
               <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-                <Radio className="w-2.5 h-2.5 animate-pulse text-cyan-400" />
-                Local Platform
+                {IS_LOCAL_API ? (
+                  <Radio className="w-2.5 h-2.5 animate-pulse text-cyan-400" />
+                ) : (
+                  <Globe className="w-2.5 h-2.5 text-cyan-400" />
+                )}
+                {IS_LOCAL_API ? 'Local Platform' : 'Public Web App'}
               </span>
             </div>
             <p className="text-xs text-slate-400 font-normal">
@@ -39,7 +49,7 @@ export const Header: React.FC<HeaderProps> = ({ health, loading, onRefresh, erro
           {/* Privacy badge */}
           <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
             <Lock className="w-3.5 h-3.5" />
-            <span>Private & Local</span>
+            <span>{IS_LOCAL_API ? 'Private & Local' : 'No Private Keys Stored'}</span>
           </div>
 
           {/* Backend Connection Pill */}

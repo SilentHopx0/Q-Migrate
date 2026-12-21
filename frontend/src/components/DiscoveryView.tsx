@@ -1,19 +1,62 @@
 import React, { useState } from 'react';
-import { Search, Upload, Terminal, ShieldCheck, Lock, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import {
+  Search,
+  Upload,
+  Terminal,
+  ShieldCheck,
+  ShieldAlert,
+  AlertTriangle,
+  Lock,
+  AlertCircle,
+  CheckCircle2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { api } from '../api/client';
 
 interface DiscoveryViewProps {
   onSuccess?: () => void;
 }
 
+function parseEndpointInput(rawHost: string, rawPort: string): { host: string; port: number } {
+  const trimmed = rawHost.trim();
+  let parsedPort = parseInt(rawPort, 10) || 443;
+
+  // Allow users to paste full URLs like https://example.com:8443/path
+  if (/^https?:\/\//i.test(trimmed)) {
+    const url = new URL(trimmed);
+    const urlPort = url.port ? parseInt(url.port, 10) : url.protocol === 'http:' ? 80 : 443;
+    return {
+      host: url.hostname.replace(/^\[|\]$/g, ''),
+      port: urlPort,
+    };
+  }
+
+  // Handle host:port for non-IPv6 inputs
+  if (trimmed.includes(':') && !trimmed.startsWith('[') && trimmed.split(':').length === 2) {
+    const [h, p] = trimmed.split(':');
+    const maybePort = parseInt(p, 10);
+    if (h && !Number.isNaN(maybePort) && maybePort > 0 && maybePort <= 65535) {
+      return { host: h.trim(), port: maybePort };
+    }
+  }
+
+  return {
+    host: trimmed.replace(/^\[|\]$/g, ''),
+    port: parsedPort,
+  };
+}
+
 export const DiscoveryView: React.FC<DiscoveryViewProps> = ({ onSuccess }) => {
   const [tab, setTab] = useState<'tls' | 'cert' | 'ssh'>('tls');
 
-  // TLS form state
-  const [host, setHost] = useState('127.0.0.1');
-  const [port, setPort] = useState('8443');
-  const [sni, setSni] = useState('lab.local');
-  const [authorized, setAuthorized] = useState(false);
+  // TLS form state (defaults suited for any public HTTPS website; SNI auto-matches hostname)
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('443');
+  const [sni, setSni] = useState('');
+  const [riskModalOpen, setRiskModalOpen] = useState(false);
+  const [riskConfirmed, setRiskConfirmed] = useState(false);
+  const [pendingTarget, setPendingTarget] = useState<{ host: string; port: number; sni: string } | null>(null);
 
   // Cert form state
   const [certName, setCertName] = useState('Sample Public Certificate');
@@ -29,28 +72,84 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({ onSuccess }) => {
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const handleTLSScan = async (e: React.FormEvent) => {
+  const handleHostChange = (value: string) => {
+    setHost(value);
+    if (value.trim() && /^https?:\/\//i.test(value.trim())) {
+      try {
+        const parsed = parseEndpointInput(value, port);
+        setHost(parsed.host);
+        setPort(String(parsed.port));
+        setSni('');
+      } catch {
+        // Keep raw value while user finishes typing
+      }
+    }
+  };
+
+  const handleOpenRiskModal = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authorized) {
-      setError('You must confirm authorization before scanning an endpoint.');
+    setError(null);
+    setSuccessMessage(null);
+
+    if (!host.trim()) {
+      setError('Please enter a hostname or IP address to inspect.');
       return;
     }
+
+    let target: { host: string; port: number };
+    try {
+      target = parseEndpointInput(host, port);
+    } catch {
+      setError('Invalid URL or hostname format. Enter a domain such as example.com.');
+      return;
+    }
+
+    if (!target.host) {
+      setError('Please enter a valid hostname or IP address.');
+      return;
+    }
+
+    if (target.port < 1 || target.port > 65535) {
+      setError('Port must be between 1 and 65535.');
+      return;
+    }
+
+    setHost(target.host);
+    setPort(String(target.port));
+    setPendingTarget({
+      host: target.host,
+      port: target.port,
+      sni: sni.trim() || target.host,
+    });
+    setRiskConfirmed(false);
+    setRiskModalOpen(true);
+  };
+
+  const executeConfirmedTLSScan = async () => {
+    if (!pendingTarget || !riskConfirmed) {
+      return;
+    }
+    setRiskModalOpen(false);
     setLoading(true);
     setError(null);
     setSuccessMessage(null);
 
     try {
-      const portNum = parseInt(port, 10) || 443;
       await api.discoverTLS({
-        name: `${host}:${portNum}`,
-        host,
-        port: portNum,
-        sni,
-        verify_tls_chain: false,
+        name: `${pendingTarget.host}:${pendingTarget.port}`,
+        host: pendingTarget.host,
+        port: pendingTarget.port,
+        sni: pendingTarget.sni,
+        verify_tls_chain: true,
         authorized_confirmed: true,
-        authorization_note: 'Operator confirmed inspection via Q-Migrate Web UI',
+        authorization_note:
+          'Operator acknowledged Use-at-Your-Own-Risk banner and confirmed authorization via Q-Migrate Web UI',
       });
-      setSuccessMessage(`Successfully inspected ${host}:${portNum}! Observations and cryptographic findings saved to inventory.`);
+      setSuccessMessage(
+        `Successfully inspected ${pendingTarget.host}:${pendingTarget.port}! Observations and cryptographic findings saved to inventory.`
+      );
+      setPendingTarget(null);
+      setRiskConfirmed(false);
       if (onSuccess) onSuccess();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -212,23 +311,39 @@ MACs hmac-sha2-512-etm@openssh.com`
 
       {/* TLS Probe Form */}
       {tab === 'tls' && (
-        <form onSubmit={handleTLSScan} className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-5">
+        <form onSubmit={handleOpenRiskModal} className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-5">
+          {/* Use at Your Own Risk Banner */}
+          <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-400 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-amber-300 uppercase tracking-wide text-[11px]">
+                Use at Your Own Risk — Authorized Inspection Only
+              </p>
+              <p className="text-amber-100/90 leading-relaxed">
+                Only inspect domains and servers you own or have explicit permission to test. Q-Migrate performs a single,
+                standard TLS 1.2/1.3 handshake to read public cipher suites, key-exchange groups, and X.509 certificates.
+                It does <strong>not</strong> bypass Cloudflare WAF rules, bot challenges, or CAPTCHAs—CDN/WAF-fronted sites
+                are inspected solely at the public TLS transport layer. You assume full responsibility for how you use this tool.
+              </p>
+            </div>
+          </div>
+
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-white">Target Endpoint Information</h3>
             <p className="text-xs text-slate-400">
-              Performs a clean, single TLS 1.2/1.3 handshake to inspect negotiated cipher suites, key exchange groups, and public certificate chains.
+              Enter any domain (or paste an <code className="font-mono text-slate-300">https://</code> URL) to inspect its negotiated TLS cipher suite, hybrid/classical key-exchange group, ALPN protocol, and public certificate chain.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="md:col-span-2 space-y-1.5">
-              <label className="text-xs font-medium text-slate-300">Hostname or IP Address</label>
+              <label className="text-xs font-medium text-slate-300">Hostname, Domain, or IP Address</label>
               <input
                 type="text"
                 required
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
-                placeholder="e.g. 127.0.0.1 or api.example.com"
+                onChange={(e) => handleHostChange(e.target.value)}
+                placeholder="e.g. cloudflare.com or example.com"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-cyan-500 transition"
               />
             </div>
@@ -246,51 +361,130 @@ MACs hmac-sha2-512-etm@openssh.com`
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-300">SNI (Server Name Indication)</label>
+            <label className="text-xs font-medium text-slate-300">
+              SNI (Server Name Indication) <span className="text-slate-500 font-normal">— optional</span>
+            </label>
             <input
               type="text"
               value={sni}
               onChange={(e) => setSni(e.target.value)}
-              placeholder="lab.local"
+              placeholder="Leave blank to automatically match hostname"
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-cyan-500 transition"
             />
+            <p className="text-[11px] text-slate-500">
+              Required for virtual hosts, Cloudflare, and most CDNs/WAFs. Leaving this blank automatically sends the target hostname.
+            </p>
           </div>
 
-          {/* Authorization Checkbox */}
-          <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-800 space-y-2">
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={authorized}
-                onChange={(e) => setAuthorized(e.target.checked)}
-                className="mt-0.5 rounded bg-slate-800 border-slate-700 text-cyan-600 focus:ring-0"
-              />
-              <div className="text-xs space-y-0.5">
-                <span className="font-semibold text-slate-200">
-                  I confirm this is an authorized target or a local lab service
-                </span>
-                <p className="text-slate-400">
-                  Q-Migrate requires explicit authorization to probe network endpoints. Probes are non-invasive handshakes only.
-                </p>
-              </div>
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
             <span className="text-xs text-slate-400 flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Bounded timeout & SSRF protection enabled</span>
+              <span>Single TLS handshake &bull; SSRF guardrails active</span>
             </span>
             <button
               type="submit"
-              disabled={loading || !authorized || !host}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:hover:bg-cyan-600 text-white text-xs font-semibold transition active:scale-95 shadow-md shadow-cyan-600/20"
+              disabled={loading || !host.trim()}
+              className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:hover:bg-cyan-600 text-white text-xs font-semibold transition active:scale-95 shadow-md shadow-cyan-600/20"
             >
               {loading && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
               <span>{loading ? 'Probing Handshake...' : 'Analyze Endpoint'}</span>
             </button>
           </div>
         </form>
+      )}
+
+      {/* Use at Your Own Risk Confirmation Modal */}
+      {riskModalOpen && pendingTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="risk-confirm-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-amber-500/40 shadow-2xl p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="risk-confirm-title" className="text-sm font-bold text-white">
+                    Use at Your Own Risk — Confirm Scan
+                  </h3>
+                  <p className="text-xs text-amber-300/90 mt-0.5">
+                    Review target details and acknowledge before proceeding
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRiskModalOpen(false)}
+                className="text-slate-400 hover:text-white transition p-1"
+                aria-label="Close confirmation dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs font-mono">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400 font-sans">Target Endpoint:</span>
+                <span className="text-cyan-300 break-all">
+                  {pendingTarget.host}:{pendingTarget.port}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400 font-sans">SNI Sent:</span>
+                <span className="text-slate-200 break-all">{pendingTarget.sni}</span>
+              </div>
+            </div>
+
+            <ul className="space-y-2 text-xs text-slate-300 list-disc pl-5 leading-relaxed">
+              <li>
+                You confirm you are <strong>authorized</strong> to inspect this endpoint or accept full legal and operational responsibility for initiating this TLS handshake.
+              </li>
+              <li>
+                Only a <strong>single standard TLS handshake</strong> is sent. No vulnerability scanning, port sweeping, HTTP fuzzing, or WAF/bot/CAPTCHA bypassing is performed.
+              </li>
+              <li>
+                Sites behind Cloudflare or other CDNs/WAFs expose their edge TLS parameters and public certificate chain only.
+              </li>
+              <li>
+                If you are using a publicly hosted instance, the target hostname and scan result may be stored in the shared instance database and audit log.
+              </li>
+            </ul>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={riskConfirmed}
+                onChange={(e) => setRiskConfirmed(e.target.checked)}
+                className="mt-0.5 rounded bg-slate-800 border-amber-500/50 text-amber-500 focus:ring-0"
+              />
+              <span className="text-xs font-semibold text-amber-100 leading-snug">
+                I understand this tool is provided &ldquo;use at your own risk&rdquo; and confirm I want to run this TLS handshake inspection on <code className="font-mono text-amber-300">{pendingTarget.host}:{pendingTarget.port}</code>.
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setRiskModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!riskConfirmed}
+                onClick={executeConfirmedTLSScan}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:hover:bg-amber-500 text-slate-950 text-xs font-bold transition"
+              >
+                I Understand — Start Scan
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Certificate Upload Form */}

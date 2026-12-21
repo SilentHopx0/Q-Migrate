@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,22 @@ import (
 	"github.com/SilentHopx0/q-migrate/backend/internal/certificate"
 	"github.com/SilentHopx0/q-migrate/backend/internal/config"
 )
+
+// ValidationError marks malformed target host/port input.
+type ValidationError struct {
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+// TargetBlockedError marks targets rejected by SSRF/network safety policy.
+type TargetBlockedError struct {
+	Message string
+}
+
+func (e *TargetBlockedError) Error() string { return e.Message }
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // TLSObservation contains handshake and certificate chain details.
 type TLSObservation struct {
@@ -42,18 +59,27 @@ func NewTLSInspector(cfg *config.Config) *TLSInspector {
 
 // InspectEndpoint probes the target endpoint with a single, bounded TLS handshake.
 func (i *TLSInspector) InspectEndpoint(ctx context.Context, host string, port int, sni string, verifyChain bool) (*TLSObservation, error) {
-	if err := i.validateTarget(host); err != nil {
+	cleanHost := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	cleanHost = strings.TrimPrefix(strings.TrimSuffix(cleanHost, "]"), "[")
+
+	if port == 0 {
+		port = 443
+	} else if port < 0 || port > 65535 {
+		return nil, &ValidationError{Message: fmt.Sprintf("invalid port %d: must be between 1 and 65535", port)}
+	}
+
+	resolvedIP, err := i.validateAndResolve(ctx, cleanHost)
+	if err != nil {
 		return nil, err
 	}
 
-	if port <= 0 || port > 65535 {
-		port = 443
-	}
+	// Dial the validated IP directly to prevent DNS rebinding TOCTOU.
+	dialAddr := net.JoinHostPort(resolvedIP.String(), strconv.Itoa(port))
+	targetAddr := net.JoinHostPort(cleanHost, strconv.Itoa(port))
 
-	targetAddr := net.JoinHostPort(host, strconv.Itoa(port))
-	serverName := sni
+	serverName := strings.TrimSpace(sni)
 	if serverName == "" {
-		serverName = host
+		serverName = cleanHost
 	}
 
 	timeout := time.Duration(i.config.TLSProbeTimeoutSeconds) * time.Second
@@ -64,15 +90,30 @@ func (i *TLSInspector) InspectEndpoint(ctx context.Context, host string, port in
 	dialer := &net.Dialer{Timeout: timeout}
 
 	// We probe with InsecureSkipVerify: true so we can inspect self-signed lab certificates
-	// without connection failure, then perform manual verification if requested.
+	// without connection failure, then perform manual verification below and report explicitly.
+	// NextProtos advertises standard ALPN tokens (h2, http/1.1) for accurate CDN/WAF negotiation.
 	tlsConfig := &tls.Config{
 		ServerName:         serverName,
 		InsecureSkipVerify: true,
+		NextProtos:         []string{"h2", "http/1.1"},
 	}
 
-	conn, err := tls.DialWithDialer(dialer, "tcp", targetAddr, tlsConfig)
+	tlsDialer := &tls.Dialer{
+		NetDialer: dialer,
+		Config:    tlsConfig,
+	}
+
+	rawConn, err := tlsDialer.DialContext(ctx, "tcp", dialAddr)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("TLS handshake timed out to %s after %s", targetAddr, timeout)
+		}
 		return nil, fmt.Errorf("TLS handshake failed to %s: %w", targetAddr, err)
+	}
+	conn, ok := rawConn.(*tls.Conn)
+	if !ok {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("unexpected connection type returned for %s", targetAddr)
 	}
 	defer conn.Close()
 
@@ -96,7 +137,7 @@ func (i *TLSInspector) InspectEndpoint(ctx context.Context, host string, port in
 		parsedCerts = append(parsedCerts, certificate.FromX509(cert, idx))
 	}
 
-	// Test chain verification against system roots if requested
+	// Test chain verification against system roots and report status explicitly
 	chainVerified := false
 	verificationError := ""
 	if len(state.PeerCertificates) > 0 {
@@ -119,7 +160,7 @@ func (i *TLSInspector) InspectEndpoint(ctx context.Context, host string, port in
 	}
 
 	obs := &TLSObservation{
-		Host:                 host,
+		Host:                 cleanHost,
 		Port:                 port,
 		SNI:                  serverName,
 		TLSVersion:           tlsVersion,
@@ -135,37 +176,74 @@ func (i *TLSInspector) InspectEndpoint(ctx context.Context, host string, port in
 	return obs, nil
 }
 
-// validateTarget enforces SSRF and authorization guardrails.
-func (i *TLSInspector) validateTarget(host string) error {
-	host = strings.TrimSpace(host)
+// validateAndResolve validates host format, resolves DNS once within ctx, enforces SSRF
+// guardrails on every resolved IP, and returns the IP to dial.
+func (i *TLSInspector) validateAndResolve(ctx context.Context, host string) (netip.Addr, error) {
 	if host == "" {
-		return errors.New("host cannot be empty")
+		return netip.Addr{}, &ValidationError{Message: "host cannot be empty"}
 	}
 
-	// Reject CIDR ranges, wildcards, and URL schemes
-	if strings.ContainsAny(host, "/*?#%") {
-		return fmt.Errorf("invalid host format '%s': wildcards and paths are not allowed", host)
+	// Reject CIDR ranges, wildcards, URL schemes, paths, queries, fragments, and whitespace.
+	if strings.ContainsAny(host, "/*?#% \t\r\n") {
+		return netip.Addr{}, &ValidationError{Message: fmt.Sprintf("invalid host format '%s': enter a bare hostname or IP without URL scheme, path, CIDR, or wildcard", host)}
 	}
 
-	// Check if IP or resolves to IP
-	ips, err := net.LookupIP(host)
-	if err == nil && len(ips) > 0 {
-		for _, ip := range ips {
-			// Unconditionally block link-local metadata addresses (e.g. 169.254.169.254)
-			if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.String() == "169.254.169.254" {
-				return fmt.Errorf("probes to link-local/cloud metadata IP %s are strictly forbidden", ip.String())
-			}
-
-			// Loopback check
-			if ip.IsLoopback() && !i.config.AllowLocalhostLabProbes {
-				return errors.New("probes to loopback addresses are disabled by policy")
-			}
-
-			// Private RFC 1918 networks check
-			if ip.IsPrivate() && !ip.IsLoopback() && !i.config.AllowPrivateNetworkProbes {
-				return fmt.Errorf("probes to private network IP %s are disabled by policy", ip.String())
-			}
+	// Allow colons only for valid IPv6 literals.
+	if parsedIP, err := netip.ParseAddr(host); err == nil {
+		unmapped := parsedIP.Unmap()
+		if err := i.validateIP(unmapped); err != nil {
+			return netip.Addr{}, err
 		}
+		return unmapped, nil
+	}
+	if strings.Contains(host, ":") {
+		return netip.Addr{}, &ValidationError{Message: fmt.Sprintf("invalid host format '%s': put the port in the port field, not inside the host", host)}
+	}
+
+	ipAddrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("DNS lookup failed for '%s': %w", host, err)
+	}
+	if len(ipAddrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("DNS lookup returned no IP addresses for '%s'", host)
+	}
+
+	var firstValid netip.Addr
+	for _, ipAddr := range ipAddrs {
+		addr, ok := netip.AddrFromSlice(ipAddr.IP)
+		if !ok {
+			continue
+		}
+		unmapped := addr.Unmap()
+		if err := i.validateIP(unmapped); err != nil {
+			return netip.Addr{}, err
+		}
+		if !firstValid.IsValid() {
+			firstValid = unmapped
+		}
+	}
+
+	if !firstValid.IsValid() {
+		return netip.Addr{}, fmt.Errorf("no valid IP address resolved for '%s'", host)
+	}
+
+	return firstValid, nil
+}
+
+func (i *TLSInspector) validateIP(ip netip.Addr) error {
+	// Unconditionally block unspecified, link-local (incl. cloud metadata 169.254.169.254), and multicast addresses.
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return &TargetBlockedError{Message: fmt.Sprintf("probes to link-local, metadata, unspecified, or multicast IP %s are strictly forbidden", ip.String())}
+	}
+
+	// Loopback check (127.0.0.0/8, ::1)
+	if ip.IsLoopback() && !i.config.AllowLocalhostLabProbes {
+		return &TargetBlockedError{Message: "probes to loopback addresses are disabled by policy"}
+	}
+
+	// Private RFC 1918 / IPv6 ULA / CGNAT (RFC 6598) networks check
+	if (ip.IsPrivate() || cgnatPrefix.Contains(ip)) && !ip.IsLoopback() && !i.config.AllowPrivateNetworkProbes {
+		return &TargetBlockedError{Message: fmt.Sprintf("probes to private/internal network IP %s are disabled by policy", ip.String())}
 	}
 
 	return nil

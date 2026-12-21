@@ -19,12 +19,22 @@ type ServerDependencies struct {
 func NewRouter(deps ServerDependencies) http.Handler {
 	mux := http.NewServeMux()
 
+	// Rate limiter for expensive/external-facing endpoints (TLS probes & CPU benchmarks)
+	rateLimit := 30
+	trustProxy := false
+	if deps.Config != nil {
+		rateLimit = deps.Config.RateLimitPerMinute
+		trustProxy = deps.Config.TrustProxyHeaders
+	}
+	tlsLimiter := RateLimitMiddleware(rateLimit, trustProxy)
+	benchLimiter := RateLimitMiddleware(rateLimit, trustProxy)
+
 	// 1. System & Health Endpoints
 	mux.HandleFunc("GET /api/v1/health", HandleHealth(deps.DB))
 	mux.HandleFunc("GET /api/v1/capabilities", HandleCapabilities())
 
 	// 2. Cryptographic Discovery Endpoints
-	mux.HandleFunc("POST /api/v1/discovery/tls", HandleDiscoveryTLS(deps.Config, deps.DB, deps.Audit))
+	mux.Handle("POST /api/v1/discovery/tls", tlsLimiter(HandleDiscoveryTLS(deps.Config, deps.DB, deps.Audit)))
 	mux.HandleFunc("POST /api/v1/discovery/certificate", HandleDiscoveryCertificate(deps.Config, deps.DB, deps.Audit))
 	mux.HandleFunc("POST /api/v1/discovery/ssh-config", HandleDiscoverySSH(deps.Config, deps.DB, deps.Audit))
 
@@ -48,7 +58,7 @@ func NewRouter(deps ServerDependencies) http.Handler {
 	mux.HandleFunc("GET /api/v1/simulations", HandleSimulationsList(deps.DB))
 
 	// 6. Performance Benchmarking Endpoints
-	mux.HandleFunc("POST /api/v1/benchmarks/run", HandleBenchmarkRun(deps.Config, deps.DB, deps.Audit))
+	mux.Handle("POST /api/v1/benchmarks/run", benchLimiter(HandleBenchmarkRun(deps.Config, deps.DB, deps.Audit)))
 	mux.HandleFunc("GET /api/v1/benchmarks", HandleBenchmarksList(deps.DB))
 	mux.HandleFunc("GET /api/v1/benchmarks/{id}", HandleBenchmarkByID(deps.DB, deps.Audit))
 	mux.HandleFunc("DELETE /api/v1/benchmarks/{id}", HandleBenchmarkByID(deps.DB, deps.Audit))
@@ -68,10 +78,11 @@ func NewRouter(deps ServerDependencies) http.Handler {
 		})
 	})
 
-	// Wrap in middleware chain: Recovery -> Logging -> CORS -> Mux
+	// Wrap in middleware chain: Recovery -> SecurityHeaders -> Logging -> CORS -> Mux
 	handler := Chain(
 		mux,
 		RecoveryMiddleware,
+		SecurityHeadersMiddleware,
 		LoggingMiddleware,
 		CORSMiddleware(deps.Config.CORSAllowedOrigin),
 	)

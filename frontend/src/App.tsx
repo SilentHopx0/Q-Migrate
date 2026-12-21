@@ -63,8 +63,11 @@ export const App: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
                   <span>
-                    Cannot reach backend server. Ensure Go is running on{' '}
-                    <code className="bg-rose-950/60 px-1 py-0.5 rounded font-mono">127.0.0.1:8080</code>.
+                    Cannot reach backend server at{' '}
+                    <code className="bg-rose-950/60 px-1 py-0.5 rounded font-mono">
+                      {import.meta.env.VITE_API_BASE_URL || '/api/v1'}
+                    </code>
+                    . Check that the Go API is running and CORS is configured.
                   </span>
                 </div>
                 <button

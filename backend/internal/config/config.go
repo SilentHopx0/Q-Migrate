@@ -23,8 +23,12 @@ type Config struct {
 	AllowPrivateNetworkProbes   bool   `json:"allow_private_network_probes"`
 	MaxCertUploadBytes          int64  `json:"max_cert_upload_bytes"`
 	MaxSSHConfigBytes           int64  `json:"max_ssh_config_bytes"`
+	MaxJSONBodyBytes            int64  `json:"max_json_body_bytes"`
 	BenchmarkMaxIterations      int    `json:"benchmark_max_iterations"`
+	BenchmarkMaxAlgorithms      int    `json:"benchmark_max_algorithms"`
 	SimulationMaxPayloadBytes   int64  `json:"simulation_max_payload_bytes"`
+	RateLimitPerMinute          int    `json:"rate_limit_per_minute"`
+	TrustProxyHeaders           bool   `json:"trust_proxy_headers"`
 }
 
 // Load loads configuration from environment variables, falling back to safe local-first defaults.
@@ -37,7 +41,7 @@ func Load() (*Config, error) {
 		Env:                       getEnv("QMIGRATE_ENV", "development"),
 		LogLevel:                  getEnv("QMIGRATE_LOG_LEVEL", "info"),
 		BindHost:                  getEnv("QMIGRATE_BIND_HOST", "127.0.0.1"),
-		Port:                      getEnvInt("QMIGRATE_PORT", 8080),
+		Port:                      getEnvInt("QMIGRATE_PORT", getEnvInt("PORT", 8080)),
 		CORSAllowedOrigin:         getEnv("QMIGRATE_CORS_ALLOWED_ORIGIN", "http://127.0.0.1:5173"),
 		DBPath:                    getEnv("QMIGRATE_DB_PATH", "./data/qmigrate.db"),
 		DBJournalMode:             getEnv("QMIGRATE_DB_JOURNAL_MODE", "WAL"),
@@ -46,8 +50,12 @@ func Load() (*Config, error) {
 		AllowPrivateNetworkProbes: getEnvBool("QMIGRATE_ALLOW_PRIVATE_NETWORK_PROBES", false),
 		MaxCertUploadBytes:        getEnvInt64("QMIGRATE_MAX_CERT_UPLOAD_BYTES", 1048576),      // 1 MiB
 		MaxSSHConfigBytes:         getEnvInt64("QMIGRATE_MAX_SSH_CONFIG_BYTES", 524288),       // 512 KiB
+		MaxJSONBodyBytes:          getEnvInt64("QMIGRATE_MAX_JSON_BODY_BYTES", 1048576),       // 1 MiB
 		BenchmarkMaxIterations:    getEnvInt("QMIGRATE_BENCHMARK_MAX_ITERATIONS", 5000),
+		BenchmarkMaxAlgorithms:    getEnvInt("QMIGRATE_BENCHMARK_MAX_ALGORITHMS", 16),
 		SimulationMaxPayloadBytes: getEnvInt64("QMIGRATE_SIMULATION_MAX_PAYLOAD_BYTES", 1048576), // 1 MiB
+		RateLimitPerMinute:        getEnvInt("QMIGRATE_RATE_LIMIT_PER_MIN", 30),
+		TrustProxyHeaders:         getEnvBool("QMIGRATE_TRUST_PROXY_HEADERS", false),
 	}
 
 	return cfg, nil

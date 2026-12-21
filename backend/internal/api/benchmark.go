@@ -20,15 +20,28 @@ func HandleBenchmarkRun(cfg *config.Config, db *database.DB, auditLogger *audit.
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 		var req benchmark.RunRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed request payload", nil)
+			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload", nil)
 			return
 		}
 
 		maxIters := 5000
-		if cfg != nil && cfg.BenchmarkMaxIterations > 0 {
-			maxIters = cfg.BenchmarkMaxIterations
+		maxAlgos := benchmark.DefaultMaxAlgorithms
+		if cfg != nil {
+			if cfg.BenchmarkMaxIterations > 0 {
+				maxIters = cfg.BenchmarkMaxIterations
+			}
+			if cfg.BenchmarkMaxAlgorithms > 0 {
+				maxAlgos = cfg.BenchmarkMaxAlgorithms
+			}
+		}
+		if len(req.Algorithms) > maxAlgos {
+			RespondError(w, http.StatusBadRequest, "BENCHMARK_ERROR", "Too many algorithms requested in a single suite", map[string]int{
+				"max_algorithms": maxAlgos,
+			})
+			return
 		}
 
 		suite, err := benchmark.RunSuite(r.Context(), db, req, maxIters)
@@ -58,7 +71,7 @@ func HandleBenchmarksList(db *database.DB) http.HandlerFunc {
 
 		suites, err := benchmark.ListSuites(r.Context(), db)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to load benchmark suites", err)
 			return
 		}
 
@@ -82,7 +95,7 @@ func HandleBenchmarkByID(db *database.DB, auditLogger *audit.Logger) http.Handle
 				RespondError(w, http.StatusNotFound, "NOT_FOUND", "Benchmark suite not found", map[string]string{"id": id})
 				return
 			} else if err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to load benchmark suite", err)
 				return
 			}
 			RespondJSON(w, http.StatusOK, suite)
@@ -90,7 +103,7 @@ func HandleBenchmarkByID(db *database.DB, auditLogger *audit.Logger) http.Handle
 		case http.MethodDelete:
 			res, err := db.SQL.ExecContext(r.Context(), "DELETE FROM benchmark_suites WHERE id = ?", id)
 			if err != nil {
-				RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+				RespondInternalError(w, "DB_ERROR", "Failed to delete benchmark suite", err)
 				return
 			}
 			rows, _ := res.RowsAffected()

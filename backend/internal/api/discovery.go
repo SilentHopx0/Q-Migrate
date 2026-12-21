@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/SilentHopx0/q-migrate/backend/internal/audit"
@@ -50,9 +52,10 @@ func HandleDiscoveryTLS(cfg *config.Config, db *database.DB, auditLogger *audit.
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 		var req TLSDiscoveryRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed request payload", nil)
+			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload", nil)
 			return
 		}
 
@@ -63,6 +66,11 @@ func HandleDiscoveryTLS(cfg *config.Config, db *database.DB, auditLogger *audit.
 			})
 			return
 		}
+
+		req.Host = strings.TrimSpace(req.Host)
+		req.SNI = strings.TrimSpace(req.SNI)
+		req.Name = strings.TrimSpace(req.Name)
+		req.AuthorizationNote = strings.TrimSpace(req.AuthorizationNote)
 
 		if req.Host == "" {
 			RespondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Host is required", map[string]string{
@@ -76,10 +84,25 @@ func HandleDiscoveryTLS(cfg *config.Config, db *database.DB, auditLogger *audit.
 
 		obs, err := inspector.InspectEndpoint(ctx, req.Host, req.Port, req.SNI, req.VerifyTLSChain)
 		if err != nil {
-			_ = auditLogger.Log(ctx, "discovery_tls", fmt.Sprintf("%s:%d", req.Host, req.Port), "inspect", "error", map[string]string{
+			var valErr *discovery.ValidationError
+			var blockedErr *discovery.TargetBlockedError
+			status := http.StatusBadGateway
+			code := "TLS_PROBE_FAILED"
+			outcome := "error"
+			switch {
+			case errors.As(err, &valErr):
+				status = http.StatusBadRequest
+				code = "VALIDATION_ERROR"
+				outcome = "rejected"
+			case errors.As(err, &blockedErr):
+				status = http.StatusForbidden
+				code = "TARGET_BLOCKED"
+				outcome = "rejected"
+			}
+			_ = auditLogger.Log(ctx, "discovery_tls", fmt.Sprintf("%s:%d", req.Host, req.Port), "inspect", outcome, map[string]string{
 				"error": err.Error(),
 			})
-			RespondError(w, http.StatusBadGateway, "TLS_PROBE_FAILED", err.Error(), nil)
+			RespondError(w, status, code, err.Error(), nil)
 			return
 		}
 
@@ -87,7 +110,7 @@ func HandleDiscoveryTLS(cfg *config.Config, db *database.DB, auditLogger *audit.
 		assetID := uuid.New().String()
 		obsID := uuid.New().String()
 		now := time.Now().UTC().Format(time.RFC3339)
-		target := fmt.Sprintf("%s:%d", req.Host, obs.Port)
+		target := fmt.Sprintf("%s:%d", obs.Host, obs.Port)
 		assetName := req.Name
 		if assetName == "" {
 			assetName = target
@@ -173,7 +196,7 @@ func HandleDiscoveryTLS(cfg *config.Config, db *database.DB, auditLogger *audit.
 		})
 
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to persist discovery record: "+err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to persist discovery record", err)
 			return
 		}
 
@@ -212,7 +235,7 @@ func HandleDiscoveryCertificate(cfg *config.Config, db *database.DB, auditLogger
 
 		var req CertificateDiscoveryRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload: "+err.Error(), nil)
+			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload", nil)
 			return
 		}
 
@@ -302,13 +325,13 @@ func HandleDiscoveryCertificate(cfg *config.Config, db *database.DB, auditLogger
 		})
 
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to persist certificate record", err)
 			return
 		}
 
 		_ = auditLogger.Log(r.Context(), "discovery_cert", name, "import", "success", map[string]any{
-			"asset_id":      assetID,
-			"cert_count":    len(parsedCerts),
+			"asset_id":       assetID,
+			"cert_count":     len(parsedCerts),
 			"findings_count": len(allFindings),
 		})
 
@@ -339,7 +362,7 @@ func HandleDiscoverySSH(cfg *config.Config, db *database.DB, auditLogger *audit.
 
 		var req SSHDiscoveryRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload: "+err.Error(), nil)
+			RespondError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed or oversized request payload", nil)
 			return
 		}
 
@@ -409,7 +432,7 @@ func HandleDiscoverySSH(cfg *config.Config, db *database.DB, auditLogger *audit.
 		})
 
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to persist SSH observation", err)
 			return
 		}
 

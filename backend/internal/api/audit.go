@@ -28,7 +28,7 @@ func HandleAuditLogs(auditLogger *audit.Logger) http.HandlerFunc {
 
 		entries, err := auditLogger.QueryFiltered(r.Context(), eventType, outcome, limit)
 		if err != nil {
-			RespondError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+			RespondInternalError(w, "DB_ERROR", "Failed to load audit logs", err)
 			return
 		}
 
